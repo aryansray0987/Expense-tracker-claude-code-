@@ -1,3 +1,10 @@
+import os
+
+# Importing app creates tables straight away, so this must come first: it keeps
+# tests on SQLite even if .env has a DATABASE_URL. load_dotenv() doesn't replace
+# variables that already exist, and an empty value means "use SQLite".
+os.environ["DATABASE_URL"] = ""
+
 import pytest
 
 import database.db as db

@@ -1,6 +1,5 @@
 import math
 import os
-import sqlite3
 from datetime import date, datetime
 from functools import wraps
 
@@ -8,7 +7,7 @@ from dotenv import load_dotenv
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from database.db import get_db, init_db, seed_db
+from database.db import IntegrityError, get_db, init_db, seed_db
 
 load_dotenv()  # read variables from .env into os.environ
 
@@ -133,7 +132,9 @@ def format_inr(amount):
 
 @app.template_filter("pretty_date")
 def pretty_date(value, fmt="%d %b %Y"):
-    """'2026-11-01' (or '2026-11-01 10:00:00') -> '01 Nov 2026'"""
+    """'2026-11-01' (or '2026-11-01 10:00:00', or a date/datetime) -> '01 Nov 2026'"""
+    if isinstance(value, date):  # PostgreSQL timestamps; datetime is a kind of date
+        return value.strftime(fmt)
     try:
         return datetime.strptime(value[:10], "%Y-%m-%d").strftime(fmt)
     except (TypeError, ValueError):
@@ -172,19 +173,20 @@ def register():
 
     conn = get_db()
     try:
-        cursor = conn.execute(
-            "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
+        user = conn.execute(
+            "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?) "
+            "RETURNING id",
             (name, email, generate_password_hash(password)),
-        )
+        ).fetchone()
         conn.commit()
-    except sqlite3.IntegrityError:  # UNIQUE constraint on email
+    except IntegrityError:  # UNIQUE constraint on email
         return fail("An account with this email already exists.")
     finally:
         conn.close()
 
     # Log the new user in straight away.
     session.clear()
-    session["user_id"] = cursor.lastrowid
+    session["user_id"] = user["id"]
     session["user_name"] = name
     return redirect(url_for("profile"))
 
@@ -374,8 +376,8 @@ def list_expenses():
     conn = get_db()
 
     all_count = conn.execute(
-        "SELECT COUNT(*) FROM expenses WHERE user_id = ?", (user_id,)
-    ).fetchone()[0]
+        "SELECT COUNT(*) AS count FROM expenses WHERE user_id = ?", (user_id,)
+    ).fetchone()["count"]
 
     totals = conn.execute(
         f"SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total "
